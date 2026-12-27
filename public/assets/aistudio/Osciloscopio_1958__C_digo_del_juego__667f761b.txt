@@ -1,0 +1,312 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no" />
+  <title>Tennis 1958 — Osciloscopio</title>
+  <style>
+    * { box-sizing: border-box; user-select: none; -webkit-tap-highlight-color: transparent; }
+    html, body {
+      margin: 0; width: 100%; height: 100%; background: #040b06;
+      display: flex; flex-direction: column; align-items: center; justify-content: center;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color: #5dff8a;
+      overflow: hidden;
+    }
+    .crt {
+      position: relative; width: min(96vw, 900px); aspect-ratio: 16 / 10;
+      border-radius: 18px; overflow: hidden;
+      border: 3px solid #163b22;
+      box-shadow: 0 0 40px rgba(45, 255, 110, 0.14), inset 0 0 50px rgba(0, 0, 0, 0.85);
+      background: #051109;
+    }
+    .crt::after {
+      content: ""; position: absolute; inset: 0; pointer-events: none;
+      background: repeating-linear-gradient(
+        to bottom,
+        rgba(0, 0, 0, 0) 0px,
+        rgba(0, 0, 0, 0) 2px,
+        rgba(0, 20, 8, 0.28) 3px,
+        rgba(0, 0, 0, 0.28) 4px
+      );
+    }
+    canvas { width: 100%; height: 100%; display: block; }
+    .hud {
+      position: absolute; top: 10px; left: 16px; right: 16px;
+      display: flex; justify-content: space-between; font-size: 14px;
+      text-shadow: 0 0 10px rgba(93, 255, 138, 0.8); pointer-events: none;
+    }
+    .controls {
+      width: min(96vw, 900px); margin-top: 10px;
+      display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px;
+    }
+    button {
+      background: #091d11; color: #6aff95; border: 1px solid #236337;
+      border-radius: 10px; padding: 12px 8px; font-weight: 700; font-size: 13px;
+      letter-spacing: 0.5px; cursor: pointer;
+    }
+    button:active { background: #143d23; transform: translateY(1px); }
+  </style>
+</head>
+<body>
+  <div class="crt">
+    <div class="hud">
+      <div>P1: <span id="s1">0</span></div>
+      <div>OSCILOSCOPIO 1958</div>
+      <div>P2: <span id="s2">0</span></div>
+    </div>
+    <canvas id="c" width="800" height="500"></canvas>
+  </div>
+
+  <div class="controls">
+    <button id="btnAngleDown">ÁNGULO -</button>
+    <button id="btnAngleUp">ÁNGULO +</button>
+    <button id="btnHit">GOLPE / SAQUE</button>
+    <button id="btnReset">REINICIAR</button>
+  </div>
+
+  <script>
+    const canvas = document.getElementById("c");
+    const ctx = canvas.getContext("2d");
+    const s1El = document.getElementById("s1");
+    const s2El = document.getElementById("s2");
+
+    const W = canvas.width, H = canvas.height;
+    const GROUND = H - 56;
+    const NET_X = W / 2;
+    const NET_H = 82;
+    const GRAVITY = 640;
+
+    let audioCtx = null;
+    function beep(freq = 520, dur = 0.045) {
+      try {
+        audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
+        const osc = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        osc.type = "sine";
+        osc.frequency.value = freq;
+        gain.gain.value = 0.08;
+        osc.connect(gain); gain.connect(audioCtx.destination);
+        osc.start(); osc.stop(audioCtx.currentTime + dur);
+      } catch (_) {}
+    }
+
+    const state = {
+      score1: 0, score2: 0,
+      angleDeg: 34,
+      server: 1,
+      serving: true,
+      p1: { x: 135, y: GROUND, vx: 0, vy: 0, hitCd: 0 },
+      p2: { x: W - 135, y: GROUND, vx: 0, vy: 0, hitCd: 0 },
+      ball: { x: 185, y: GROUND - 90, vx: 0, vy: 0, bounces: 0, lastSide: 1 },
+      keys: {}
+    };
+
+    function resetServe(server) {
+      state.server = server;
+      state.serving = true;
+      state.p1.x = 135; state.p1.y = GROUND; state.p1.vx = 0; state.p1.vy = 0;
+      state.p2.x = W - 135; state.p2.y = GROUND; state.p2.vx = 0; state.p2.vy = 0;
+      state.ball.x = server === 1 ? 175 : W - 175;
+      state.ball.y = GROUND - 110;
+      state.ball.vx = 0; state.ball.vy = 0;
+      state.ball.bounces = 0;
+      state.ball.lastSide = server;
+    }
+
+    function launchBall(fromPlayer, dir) {
+      const rad = (state.angleDeg * Math.PI) / 180;
+      const speed = 470;
+      state.ball.x = fromPlayer.x + dir * 24;
+      state.ball.y = Math.min(fromPlayer.y - 26, GROUND - 20);
+      state.ball.vx = Math.cos(rad) * speed * dir;
+      state.ball.vy = -Math.sin(rad) * speed;
+      state.ball.bounces = 0;
+      state.ball.lastSide = dir > 0 ? 1 : 2;
+      state.serving = false;
+      beep(dir > 0 ? 620 : 540, 0.05);
+    }
+
+    function scorePoint(winner) {
+      if (winner === 1) state.score1++; else state.score2++;
+      s1El.textContent = state.score1;
+      s2El.textContent = state.score2;
+      beep(240, 0.16);
+      resetServe(winner === 1 ? 2 : 1);
+    }
+
+    function updateAI(dt) {
+      const b = state.ball;
+      const p = state.p2;
+      const targetX = state.serving && state.server === 2
+        ? W - 150
+        : (b.x > NET_X ? Math.min(W - 65, Math.max(NET_X + 55, b.x + 26)) : W - 155);
+      const dx = targetX - p.x;
+      p.vx = Math.max(-230, Math.min(230, dx * 4.2));
+      p.x += p.vx * dt;
+
+      const dist = Math.hypot(b.x - p.x, b.y - (p.y - 18));
+      if (!state.serving && b.vx > 0 && dist < 56 && p.hitCd <= 0) {
+        launchBall(p, -1);
+        p.hitCd = 0.25;
+      } else if (state.serving && state.server === 2) {
+        launchBall(p, -1);
+      }
+    }
+
+    function update(dt) {
+      const p1 = state.p1, p2 = state.p2, b = state.ball;
+      p1.hitCd = Math.max(0, p1.hitCd - dt);
+      p2.hitCd = Math.max(0, p2.hitCd - dt);
+
+      const moveSpeed = 260;
+      p1.vx = 0;
+      if (state.keys["ArrowLeft"] || state.keys["KeyA"]) p1.vx -= moveSpeed;
+      if (state.keys["ArrowRight"] || state.keys["KeyD"]) p1.vx += moveSpeed;
+      p1.x = Math.max(45, Math.min(NET_X - 42, p1.x + p1.vx * dt));
+
+      updateAI(dt);
+
+      if (state.serving) {
+        b.x = state.server === 1 ? p1.x + 34 : p2.x - 34;
+        b.y = GROUND - 95 + Math.sin(performance.now() * 0.006) * 8;
+        return;
+      }
+
+      b.vy += GRAVITY * dt;
+      b.x += b.vx * dt;
+      b.y += b.vy * dt;
+
+      // Red central
+      if (Math.abs(b.x - NET_X) < 6 && b.y > GROUND - NET_H) {
+        b.vx *= -0.55;
+        b.x = b.x < NET_X ? NET_X - 8 : NET_X + 8;
+        beep(310, 0.04);
+      }
+
+      // Suelo
+      if (b.y >= GROUND - 5) {
+        b.y = GROUND - 5;
+        b.vy = -Math.abs(b.vy) * 0.74;
+        b.vx *= 0.92;
+        b.bounces++;
+        beep(410, 0.03);
+
+        const side = b.x < NET_X ? 1 : 2;
+        if (b.bounces >= 2) {
+          scorePoint(side === 1 ? 2 : 1);
+          return;
+        }
+      }
+
+      // Golpe P1
+      if (b.vx < 0 && Math.hypot(b.x - p1.x, b.y - (p1.y - 18)) < 54 && p1.hitCd <= 0) {
+        launchBall(p1, 1);
+        p1.hitCd = 0.22;
+      }
+
+      // Límites laterales
+      if (b.x < 12) scorePoint(2);
+      if (b.x > W - 12) scorePoint(1);
+    }
+
+    function drawCourt() {
+      // Rastro de fósforo verde
+      ctx.fillStyle = "rgba(5, 17, 9, 0.28)";
+      ctx.fillRect(0, 0, W, H);
+
+      ctx.strokeStyle = "#48f57a";
+      ctx.shadowColor = "#39ff74";
+      ctx.shadowBlur = 10;
+      ctx.lineWidth = 3;
+
+      // Suelo y líneas
+      ctx.beginPath();
+      ctx.moveTo(24, GROUND);
+      ctx.lineTo(W - 24, GROUND);
+      ctx.stroke();
+
+      // Red punteada
+      ctx.save();
+      ctx.setLineDash([7, 7]);
+      ctx.beginPath();
+      ctx.moveTo(NET_X, GROUND);
+      ctx.lineTo(NET_X, GROUND - NET_H);
+      ctx.stroke();
+      ctx.restore();
+
+      // Indicador de ángulo en la esquina
+      const rad = (state.angleDeg * Math.PI) / 180;
+      ctx.beginPath();
+      ctx.moveTo(64, 72);
+      ctx.lineTo(64 + Math.cos(rad) * 34, 72 - Math.sin(rad) * 34);
+      ctx.stroke();
+      ctx.shadowBlur = 0;
+      ctx.fillStyle = "#6aff95";
+      ctx.font = "12px monospace";
+      ctx.fillText(`ANG ${state.angleDeg}°`, 46, 92);
+    }
+
+    function drawPlayer(p, dir) {
+      ctx.strokeStyle = "#7bff9f";
+      ctx.shadowColor = "#4cff82";
+      ctx.shadowBlur = 12;
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(p.x, p.y);
+      ctx.lineTo(p.x, p.y - 36);
+      ctx.moveTo(p.x, p.y - 22);
+      ctx.lineTo(p.x + dir * 24, p.y - 30);
+      ctx.stroke();
+      ctx.shadowBlur = 0;
+    }
+
+    function drawBall() {
+      const b = state.ball;
+      ctx.fillStyle = "#b8ffd0";
+      ctx.shadowColor = "#5dff8a";
+      ctx.shadowBlur = 16;
+      ctx.beginPath();
+      ctx.arc(b.x, b.y, 6, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.shadowBlur = 0;
+    }
+
+    let last = performance.now();
+    function loop(now) {
+      const dt = Math.min(0.033, (now - last) / 1000);
+      last = now;
+      update(dt);
+      drawCourt();
+      drawPlayer(state.p1, 1);
+      drawPlayer(state.p2, -1);
+      drawBall();
+      requestAnimationFrame(loop);
+    }
+
+    window.addEventListener("keydown", e => {
+      state.keys[e.code] = true;
+      if (e.code === "Space") {
+        if (state.serving && state.server === 1) launchBall(state.p1, 1);
+        else if (Math.hypot(state.ball.x - state.p1.x, state.ball.y - (state.p1.y - 18)) < 75) launchBall(state.p1, 1);
+      }
+      if (e.code === "ArrowUp") state.angleDeg = Math.min(62, state.angleDeg + 3);
+      if (e.code === "ArrowDown") state.angleDeg = Math.max(18, state.angleDeg - 3);
+    });
+    window.addEventListener("keyup", e => { state.keys[e.code] = false; });
+
+    document.getElementById("btnAngleDown").onclick = () => state.angleDeg = Math.max(18, state.angleDeg - 4);
+    document.getElementById("btnAngleUp").onclick = () => state.angleDeg = Math.min(62, state.angleDeg + 4);
+    document.getElementById("btnHit").onclick = () => {
+      if (state.serving && state.server === 1) launchBall(state.p1, 1);
+      else if (Math.hypot(state.ball.x - state.p1.x, state.ball.y - (state.p1.y - 18)) < 85) launchBall(state.p1, 1);
+    };
+    document.getElementById("btnReset").onclick = () => {
+      state.score1 = 0; state.score2 = 0;
+      s1El.textContent = "0"; s2El.textContent = "0";
+      resetServe(1);
+    };
+
+    requestAnimationFrame(loop);
+  </script>
+</body>
+</html>
