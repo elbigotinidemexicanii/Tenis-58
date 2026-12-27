@@ -1,0 +1,73 @@
+name: Build Android APK
+
+on:
+  push:
+    branches: [ "main" ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Descargar código
+        uses: actions/checkout@v4
+
+      - name: Configurar Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Keystore debug
+        run: |
+          for KS in "debug.keystore" "app/debug.keystore"; do
+            if [ ! -f "$KS" ]; then
+              keytool -genkeypair -v -keystore "$KS" \
+                -storepass android -alias androiddebugkey -keypass android \
+                -keyalg RSA -keysize 2048 -validity 10000 \
+                -dname "CN=Android Debug,O=Android,C=US"
+            fi
+          done
+
+      - name: Limpiar Google Services en Gradle
+        run: |
+          if [ ! -f "app/google-services.json" ] && [ ! -f "app/src/debug/google-services.json" ]; then
+            python3 - <<'PY'
+          import pathlib, re
+
+          for p in [pathlib.Path("build.gradle.kts"), pathlib.Path("app/build.gradle.kts")]:
+              if not p.exists():
+                  continue
+              text = p.read_text(encoding="utf-8", errors="ignore")
+              text = re.sub(r'^\s*import\s+com\.google\.gms\.googleservices\..*$\n?', '', text, flags=re.M)
+              text = re.sub(r'googleServices\s*\{[^}]*\}\s*', '', text, flags=re.S)
+              text = re.sub(r'^.*google[.-]services.*$\n?', '', text, flags=re.M)
+              p.write_text(text, encoding="utf-8")
+          PY
+          fi
+
+      - name: Sincronizar TXT del juego a assets
+        run: |
+          if [ -f "tennis_1958.txt" ] && [ -d "app/src/main" ]; then
+            mkdir -p app/src/main/assets
+            cp tennis_1958.txt app/src/main/assets/tennis_1958.txt
+          elif [ -f "tennis_1958.html" ] && [ -d "app/src/main" ]; then
+            mkdir -p app/src/main/assets
+            cp tennis_1958.html app/src/main/assets/tennis_1958.txt
+          fi
+
+      - name: Compilar APK
+        run: |
+          if [ ! -f "gradlew" ]; then
+            echo "ERROR: No se encontró gradlew en la raíz de Tenis-58. Verifica que el proyecto Android (o wrapper WebView) esté subido."
+            exit 1
+          fi
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+
+      - name: Subir APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: tenis-58-apk
+          path: app/build/outputs/apk/debug/*.apk
